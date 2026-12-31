@@ -1,0 +1,122 @@
+{
+  "doctype": "DocType",
+  "name": "Project Attendance Sheet",
+  "module": "Aec Custom",
+  "engine": "InnoDB",
+  "istable": 0,
+  "editable_grid": 1,
+  "track_changes": 1,
+  "fields": [
+    {
+      "fieldname": "sheet_date",
+      "fieldtype": "Date",
+      "label": "Workday",
+      "reqd": 1,
+      "default": "Today",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "shift_location",
+      "fieldtype": "Link",
+      "label": "Project Shift Location",
+      "options": "Shift Location",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "project",
+      "fieldtype": "Link",
+      "label": "Project",
+      "options": "Project",
+      "read_only": 1
+    },
+    {
+      "fieldname": "parent_wbs",
+      "fieldtype": "Link",
+      "label": "Parent WBS",
+      "options": "WBS",
+      "read_only": 1
+    },
+    {
+      "fieldname": "load_employee_checkins",
+      "fieldtype": "Button",
+      "label": "Load Check-ins",
+      "depends_on": "eval:doc.status!=\"Posted\""
+    },
+    {
+      "fieldname": "post_daily_attendance",
+      "fieldtype": "Button",
+      "label": "Post Attendance",
+      "depends_on": "eval:!doc.__islocal && doc.status!=\"Posted\""
+    },
+    {
+      "fieldname": "status",
+      "fieldtype": "Select",
+      "label": "Status",
+      "options": "Draft\nPosted",
+      "default": "Draft",
+      "read_only": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "posted_on",
+      "fieldtype": "Datetime",
+      "label": "Posted On",
+      "read_only": 1
+    },
+    {
+      "fieldname": "posted_by",
+      "fieldtype": "Link",
+      "label": "Posted By",
+      "options": "User",
+      "read_only": 1
+    },
+    {
+      "fieldname": "employees",
+      "fieldtype": "Table",
+      "label": "Employees \u2014 One Manpower WBS per Day",
+      "options": "Project Attendance Employee"
+    }
+  ],
+  "field_order": [
+    "sheet_date",
+    "shift_location",
+    "project",
+    "parent_wbs",
+    "load_employee_checkins",
+    "post_daily_attendance",
+    "status",
+    "posted_on",
+    "posted_by",
+    "employees"
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1,
+      "write": 1,
+      "create": 1,
+      "delete": 1,
+      "report": 1,
+      "export": 1,
+      "print": 1
+    },
+    {
+      "role": "HR Manager",
+      "read": 1,
+      "write": 1,
+      "create": 1,
+      "delete": 1,
+      "report": 1,
+      "export": 1,
+      "print": 1
+    }
+  ],
+  "sort_field": "modified",
+  "sort_order": "DESC",
+  "links": [],
+  "actions": [],
+  "states": [],
+  "autoname": "format:PAS-{YYYY}-{#####}",
+  "naming_rule": "Expression"
+}
