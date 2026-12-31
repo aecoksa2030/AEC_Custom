@@ -4,6 +4,7 @@ app_publisher = "Salman Adayatt"
 app_description = "Custom Frappe app for AEC"
 app_email = "frappe@maasconsult.co"
 app_license = "MIT"
+required_apps = ["erpnext", "hrms"]
 
 # Includes in <head>
 # ------------------
@@ -29,7 +30,7 @@ app_license = "MIT"
 # include js in doctype views
 doctype_js = {
                 "Purchase Order": "public/js/purchase_order.js",
-                "Supplier Quotation": "public/js/supplier_quotation.js",
+                "Shift Assignment Tool": "public/js/shift_assignment_tool.js",
               }
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
@@ -123,12 +124,7 @@ doc_events = {
     "Purchase Order": {
         "validate": "aec_custom.events.purchase_order.validate_wbs_project",
     },
-	"Item": {
-		"before_save": "aec_custom.events.item.set_item_name",
-	},
-    "Supplier Quotation": {
-        "on_submit": "aec_custom.events.supplier_quotation.update_supplier_quotation_items",
-    }
+
 }
 
 # Scheduled Tasks
@@ -241,3 +237,32 @@ fixtures = [
         ]
     }
 ]
+
+
+# Project/location/daily WBS attendance workflow.
+doctype_js['Shift Location'] = 'public/js/project_shift_location.js'
+override_doctype_class = {'Shift Assignment Tool': 'aec_custom.overrides.shift_assignment_tool.LocationShiftAssignmentTool'}
+after_install = 'aec_custom.project_flow_setup.setup_fields'
+after_migrate = after_install
+doc_events.update({
+    'Shift Location': {'before_insert': 'aec_custom.project_flow.validate_location',
+                       'validate': 'aec_custom.project_flow.validate_location',
+                       'on_update': 'aec_custom.project_flow.rename_location',
+                       'before_rename': 'aec_custom.project_flow.before_rename_location'},
+    'WBS': {'validate': 'aec_custom.project_flow.validate_wbs'},
+    'Shift Assignment': {'validate': 'aec_custom.project_flow.validate_assignment'},
+    'Employee Checkin': {'validate': 'aec_custom.project_flow.checkin_context'},
+    'Attendance': {'validate': 'aec_custom.project_flow.validate_attendance'},
+    'Supervisor Attendance Sheet': {'validate': 'aec_custom.project_flow.retire_supervisor_sheet'},
+})
+override_whitelisted_methods = {
+    'aec_custom.aec_custom.doctype.supervisor_attendance_sheet.supervisor_attendance_sheet.post_supervisor_attendance':
+        'aec_custom.project_flow.retired_supervisor_post'
+}
+has_permission = {
+    'Project Attendance Sheet': 'aec_custom.attendance_permissions.sheet_permission',
+    'Attendance': 'aec_custom.attendance_permissions.attendance_permission'
+}
+permission_query_conditions = {
+    'Project Attendance Sheet': 'aec_custom.attendance_permissions.sheet_query'
+}
