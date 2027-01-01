@@ -6,8 +6,11 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, getdate, get_datetime, now_datetime, get_link_to_form
+from .flexible_hours import paired_hours
 
 MAX_ROWS = 100
+_FLEX = object()
+_WORKDAY = 'custom_wbs_work_date'
 
 
 def require_installed():
@@ -188,9 +191,30 @@ def uses_project_location(employee, day):
         AND COALESCE(l.custom_project,'')<>'' LIMIT 1""", (employee, day, day)))
 
 
+def enable_flexible_punch(doc, state):
+    """Called only by the self-service handler after its ticket and selfie checks."""
+    doc.flags.aec_flexible = _FLEX
+    doc.custom_wbs_work_date = getdate(state['work_date'])
+    doc.skip_auto_attendance = 1
+    doc.custom_project = state['project'] or None
+    doc.custom_shift_location = state['location'] or None
+
+
 def checkin_context(doc, method=None):
     """Stamp Project/location at capture; WBS is intentionally selected later by HR."""
     require_installed()
+    old = doc.get_doc_before_save()
+    if doc.get(_WORKDAY) or (old and old.get(_WORKDAY)):
+        if doc.is_new():
+            if doc.flags.get('aec_flexible') is not _FLEX or doc.device_id != 'WBS SELF SERVICE':
+                fail('Flexible punches must come from the attendance camera.')
+            doc.skip_auto_attendance = 1
+            doc.custom_attendance_wbs = ''
+        elif not old or any(str(old.get(k) or '') != str(doc.get(k) or '') for k in
+                (_WORKDAY, 'employee', 'time', 'log_type', 'device_id', 'custom_project', 'custom_shift_location',
+                 'skip_auto_attendance', 'custom_selfie__photo', 'attendance')):
+            fail('This verified punch cannot be changed manually. Review it on the Project Attendance Sheet.')
+        return
     if not doc.is_new():
         return
     frappe.db.get_value('Employee', doc.employee, 'name', for_update=True)
@@ -207,10 +231,57 @@ def checkin_context(doc, method=None):
     doc.custom_attendance_wbs = ''
 
 
+def _can_allocate():
+    if frappe.session.user != 'Administrator' and not set(frappe.get_roles()).intersection(
+            {'HR Manager', 'HR User', 'System Manager', 'Project Attendance Poster'}):
+        frappe.throw(_('HR attendance allocation permission required.'), frappe.PermissionError)
+
+
+def _flex_day(employee, day):
+    return frappe.db.exists('Employee Checkin', {'employee': employee, _WORKDAY: getdate(day)})
+
+
+def _sheet_assignment(employee, day, location):
+    if _flex_day(employee, day):
+        _can_allocate()
+        return frappe._dict(shift_type=None, shift_location=location, flexible=True)
+    return assignment_for(employee, day, location)
+
+
+def _flex_logs(employee, day, context, lock):
+    _can_allocate()
+    day = getdate(day)
+    rows = frappe.db.get_values('Employee Checkin', {'employee': employee, _WORKDAY: day},
+        ['name', 'time', 'log_type', 'attendance', 'device_id', 'custom_project', 'custom_shift_location',
+         'skip_auto_attendance', 'custom_selfie__photo'], as_dict=True, order_by='time asc, creation asc',
+        for_update=lock)
+    for row in rows:
+        frappe.get_doc('Employee Checkin', row.name).check_permission('read')
+        if (row.attendance or not row.skip_auto_attendance or row.device_id != 'WBS SELF SERVICE'
+                or not row.custom_selfie__photo
+                or (row.custom_project and row.custom_project != context.project)
+                or (row.custom_shift_location and row.custom_shift_location != context.location)):
+            fail('Review the employee, project, private selfies and existing attendance before allocating.')
+        if not frappe.db.exists('File', {'attached_to_doctype': 'Employee Checkin', 'attached_to_name': row.name,
+                'attached_to_field': 'custom_selfie__photo', 'file_url': row.custom_selfie__photo, 'is_private': 1}):
+            fail('A verified private selfie is missing.')
+    start = datetime.combine(day, datetime.min.time())
+    if frappe.db.exists('Employee Checkin', {'employee': employee, _WORKDAY: ['is', 'not set'],
+            'shift_start': ['between', [start, start + timedelta(days=1) - timedelta(microseconds=1)]]}):
+        fail('Scheduled and flexible punches overlap. Ask HR to reconcile this workday.')
+    try:
+        hours = paired_hours(rows, day)
+    except ValueError as error:
+        fail(str(error))
+    return rows, ('Present', hours, 0, 0, rows[0].time, rows[-1].time)
+
+
 def day_logs(employee, day, assignment, context, lock=False):
+    if assignment.get('flexible'):
+        return _flex_logs(employee, day, context, lock)
     # Native shift_start groups early and overnight punches into their correct workday.
     start = datetime.combine(getdate(day), datetime.min.time())
-    logs = frappe.get_all('Employee Checkin', filters={'employee': employee, 'shift': assignment.shift_type,
+    logs = frappe.get_all('Employee Checkin', filters={'employee': employee, 'shift': assignment.shift_type, _WORKDAY: ['is', 'not set'],
         'shift_start': ['between', [start, start + timedelta(days=1) - timedelta(microseconds=1)]]},
         fields=['name', 'employee', 'log_type', 'time', 'shift', 'shift_start', 'shift_end',
                 'attendance', 'offshift', 'custom_project', 'custom_shift_location'], order_by='time,creation')
@@ -218,7 +289,7 @@ def day_logs(employee, day, assignment, context, lock=False):
         names = [r.name for r in logs]
         logs = frappe.db.sql('''SELECT name,employee,log_type,time,shift,shift_start,shift_end,
              attendance,offshift,custom_project,custom_shift_location FROM `tabEmployee Checkin`
-             WHERE employee=%s AND shift=%s AND shift_start>=%s AND shift_start<%s
+             WHERE employee=%s AND shift=%s AND shift_start>=%s AND shift_start<%s AND custom_wbs_work_date IS NULL
              ORDER BY time,creation FOR UPDATE''',
              (employee, assignment.shift_type, start, start+timedelta(days=1)), as_dict=True)
     for row in logs:
@@ -274,7 +345,18 @@ class ProjectAttendanceSheet(Document):
             emp.check_permission('read')
             if emp.status != 'Active' or emp.company != context.company:
                 fail('Select active employees from the Project Company.')
-            assignment_for(row.employee, self.sheet_date, self.shift_location)
+            assignment = _sheet_assignment(row.employee, self.sheet_date, self.shift_location)
+            if assignment.get('flexible') and not self.flags.get('posting_project_attendance'):
+                if row.shift:
+                    fail('Reload this employee to review flexible check-ins before allocating.')
+                try:
+                    _, result = day_logs(row.employee, self.sheet_date, assignment, context)
+                    row.check_in, row.check_out, row.hours, row.attendance_status = result[4], result[5], result[1], result[0]
+                    row.message = 'Review paired hours and the selected project before posting as Present.'
+                except frappe.ValidationError:
+                    row.check_in = row.check_out = row.attendance_status = None
+                    row.hours = 0
+                    row.message = 'Check the pair, project, selfie and existing attendance before posting.'
             if row.wbs:
                 validate_child(row.wbs, context)
             if row.attendance and not self.flags.get('posting_project_attendance'):
@@ -285,7 +367,25 @@ class ProjectAttendanceSheet(Document):
             fail('Posted Project Attendance cannot be deleted.')
 
     @frappe.whitelist()
-    def load_checkins(self):
+    def pending_employees(self):
+        """List only permitted, unposted workdays. HR explicitly selects rows for this project."""
+        self.check_permission('write' if not self.is_new() else 'create')
+        _can_allocate()
+        if self.status == 'Posted' or not self.sheet_date or getdate(self.sheet_date) > getdate():
+            fail('Choose a draft sheet and a valid workday.')
+        context = location_context(self.shift_location)
+        candidates = set(frappe.get_list('Employee Checkin', filters={_WORKDAY: getdate(self.sheet_date),
+            'device_id': 'WBS SELF SERVICE', 'attendance': ['is', 'not set']},
+            or_filters=[['custom_shift_location', 'is', 'not set'], ['custom_shift_location', '=', context.location]],
+            pluck='employee', limit_page_length=0))
+        if not candidates:
+            return []
+        return frappe.get_list('Employee', filters={'status': 'Active', 'company': context.company,
+            'name': ['in', sorted(candidates)]}, fields=['name', 'employee_name'], order_by='employee_name',
+            limit_page_length=0)
+
+    @frappe.whitelist()
+    def load_checkins(self, selected=None):
         self.check_permission('write' if not self.is_new() else 'create')
         if self.status == 'Posted':
             fail('Posted sheets cannot reload check-ins.')
@@ -297,21 +397,33 @@ class ProjectAttendanceSheet(Document):
         assignments = frappe.get_all('Shift Assignment', filters={'shift_location': self.shift_location,
             'docstatus': 1, 'status': 'Active', 'start_date': ['<=', self.sheet_date]},
             or_filters=[['end_date', '>=', self.sheet_date], ['end_date', 'is', 'not set']], pluck='employee')
-        employees = sorted(set(assignments) & permitted)
+        previous = {r.employee: r.wbs for r in self.employees}
+        if isinstance(selected, str):
+            selected = json.loads(selected)
+        if selected is not None:
+            if (not isinstance(selected, list) or not selected or len(selected) > MAX_ROWS
+                    or not all(isinstance(name, str) for name in selected)
+                    or not set(selected).issubset(
+                        {r.name for r in self.pending_employees()})):
+                fail('Choose available employees for this project and workday.')
+            employees = sorted((set(selected) | set(previous)) & permitted)
+        else:
+            employees = sorted((set(assignments) | set(previous)) & permitted)
         if len(employees) > MAX_ROWS:
             fail('More than 100 employees are assigned. Create separate sheets with selected employees.')
-        previous = {r.employee: r.wbs for r in self.employees}
         self.set('employees', [])
         for employee in employees:
             row = self.append('employees', {'employee': employee, 'wbs': previous.get(employee), 'message': ''})
             try:
-                assignment = assignment_for(employee, self.sheet_date, self.shift_location)
+                assignment = _sheet_assignment(employee, self.sheet_date, self.shift_location)
                 logs, result = day_logs(employee, self.sheet_date, assignment, context)
                 row.shift, row.check_in, row.check_out, row.hours = assignment.shift_type, result[4], result[5], result[1]
                 row.attendance_status = result[0]
+                if assignment.get('flexible'):
+                    row.message = 'Review paired hours and the selected project before posting as Present.'
             except frappe.ValidationError:
                 # Do not turn a rejected/missing day into silently generated attendance.
-                row.message = 'Not ready: missing/invalid punches, conflicting assignment or existing Attendance. Review Employee Checkin.'
+                row.message = 'Review missing or invalid punches, project conflicts or existing attendance in Employee Checkin.'
         return self.as_dict()
 
     @frappe.whitelist()
@@ -330,6 +442,7 @@ class ProjectAttendanceSheet(Document):
                 frappe.throw(_('Attendance create and submit permissions are required.'), frappe.PermissionError)
         if not frappe.has_permission('Employee Checkin', 'write'):
             frappe.throw(_('Employee Checkin write permission is required to link attendance.'), frappe.PermissionError)
+        reviewed = {r.employee: (r.check_in, r.check_out, r.hours) for r in sheet.employees}
         sheet.validate()
         if not sheet.employees:
             fail('Load or select employees before posting.')
@@ -345,8 +458,13 @@ class ProjectAttendanceSheet(Document):
                                      (row.employee, sheet.sheet_date))
             if existing:
                 fail('Attendance already exists for this employee and day. A day cannot be split.')
-            assignment = assignment_for(row.employee, sheet.sheet_date, sheet.shift_location)
+            assignment = _sheet_assignment(row.employee, sheet.sheet_date, sheet.shift_location)
             logs, result = day_logs(row.employee, sheet.sheet_date, assignment, context, lock=True)
+            if assignment.get('flexible'):
+                start, end, hours = reviewed[row.employee]
+                if (not start or not end or get_datetime(start) != result[4] or get_datetime(end) != result[5]
+                        or abs(float(hours or 0) - result[1]) > 0.00001):
+                    fail('The flexible punches changed. Reload the hours, review and save before posting.')
             for log in logs:
                 frappe.get_doc('Employee Checkin', log.name).check_permission('write')
             plan.append((row, assignment, logs, result))
@@ -359,6 +477,8 @@ class ProjectAttendanceSheet(Document):
                 'in_time': in_time, 'out_time': out_time, 'custom_project': context.project,
                 'custom_shift_location': context.location, 'custom_parent_wbs': context.parent_wbs,
                 'custom_wbs': row.wbs, 'custom_project_attendance_sheet': sheet.name})
+            if assignment.get('flexible'):
+                attendance.flags.aec_flexible_allocation = _FLEX
             attendance.insert()
             attendance.submit()
             for log in logs:
@@ -386,10 +506,16 @@ def validate_attendance(doc, method=None):
             'custom_parent_wbs', 'custom_wbs', 'custom_project_attendance_sheet')):
         if not uses_project_location(doc.employee, doc.attendance_date):
             return
-    assignment = assignment_for(doc.employee, doc.attendance_date)
-    context = location_context(assignment.shift_location)
-    if doc.shift and doc.shift != assignment.shift_type:
-        fail('Attendance shift does not match the employee assignment.')
+    if doc.flags.get('aec_flexible_allocation') is _FLEX:
+        _can_allocate()
+        if doc.shift or not doc.custom_project_attendance_sheet:
+            fail('Allocate flexible punches from a Project Attendance Sheet.')
+        context = location_context(doc.custom_shift_location)
+    else:
+        assignment = assignment_for(doc.employee, doc.attendance_date)
+        context = location_context(assignment.shift_location)
+        if doc.shift and doc.shift != assignment.shift_type:
+            fail('Attendance shift does not match the employee assignment.')
     if doc.custom_shift_location != context.location or doc.custom_project != context.project:
         fail('Select the assigned Project Shift Location and its Project before marking attendance.')
     if doc.custom_parent_wbs != context.parent_wbs or not doc.custom_wbs:

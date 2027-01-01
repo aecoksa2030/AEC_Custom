@@ -1,6 +1,14 @@
 # AEC Custom — WBS and site operations
 
-**Draft user guide. Source reviewed: 6 December 2026.** This app was identified on the Contabo test site. Source preservation and repository publication do not establish production or Frappe Cloud readiness.
+## Flexible WBS attendance
+
+Pair AEC Custom 0.1.0 with AEC WBS Attendance 1.1.0. Migrate AEC Custom first so Employee Checkin has the read-only WBS workday field. Shift validation is on by default. To allow unassigned employees to punch without GPS on a test site, clear both WBS attendance controls in HR Settings. A new selfie remains mandatory for each action.
+
+For HR, open a draft Project Attendance Sheet. Choose the check-in date and the project location, then click **Add unallocated check-ins**. Choose the employees who worked on this project. Check each IN/OUT pair, total hours and the project. Assign one active child Manpower WBS per employee, save the sheet and confirm **Post Attendance**.
+
+Only an authorized user can allocate a workday. Until HR posts, the employee punches remain unallocated and excluded from automatic attendance. Completed flexible pairs post as Present after HR confirmation. Breaks are excluded and overnight hours belong to the check-in date. Scheduled punches keep the existing shift rules. Missing or conflicting punches, a stale review, a mismatched project and duplicate attendance block posting. Resolve exceptions before posting. The allocation is stored on Attendance and linked to the original check-ins.
+
+The remaining notes describe earlier app features. Use the Project Attendance Sheet for daily allocation.
 
 ## Purpose
 
