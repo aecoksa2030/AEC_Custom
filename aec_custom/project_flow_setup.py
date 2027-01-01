@@ -3,6 +3,14 @@ from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 from frappe.custom.doctype.property_setter.property_setter import make_property_setter
 
 
+def setup_flexible_workday():
+    create_custom_fields({
+        'Employee Checkin': [dict(fieldname='custom_wbs_work_date', label='WBS Workday for HR Allocation',
+            fieldtype='Date', insert_after='custom_shift_location', module='Aec Custom',
+            read_only=1, no_copy=1, search_index=1, description='Set only for verified flexible self-service punches.')]
+    }, update=False)
+
+
 def setup_fields():
     def link(name, label, options, after, **kw):
         return dict(fieldname=name, label=label, fieldtype='Link', options=options,
@@ -26,6 +34,7 @@ def setup_fields():
             link('custom_project_attendance_sheet', 'Project Attendance Sheet', 'Project Attendance Sheet', 'custom_wbs', read_only=1),
         ],
     }, update=True)
+    setup_flexible_workday()
     # Retire selectors and their stale values without deleting historical column data.
     for dt in ['Shift Assignment Tool', 'Shift Assignment']:
         for fieldname in ['custom_project', 'custom_wbs']:
